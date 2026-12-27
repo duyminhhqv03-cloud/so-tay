@@ -59,19 +59,35 @@
 
   /* ═════════ Máy chủ ═════════ */
 
+  /* Mỗi lần gọi máy chủ có giới hạn thời gian. Trên iPhone, app bị đưa xuống nền giữa chừng thì yêu cầu
+   * có thể không bao giờ trả lời → trước đây dòng "Đang đồng bộ…" bị treo mãi và thay đổi mới không gửi được. */
+  var API_TIMEOUT_MS = 25000;
+  var inflight = [];
   function api(action, params) {
     if (!API) return Promise.reject(httpErr('Chưa có địa chỉ máy chủ (SO_TAY_API trong config.js).', 0));
     var body = Object.assign({ action: action, token: token }, params || {});
-    return fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body) })
-      .catch(function () { throw httpErr('Không kết nối được máy chủ.', 0); })
+    var ctl = window.AbortController ? new AbortController() : null;
+    var rec = { ctl: ctl, t: Date.now(), timedOut: false };
+    inflight.push(rec);
+    var timer = setTimeout(function () { rec.timedOut = true; if (ctl) ctl.abort(); }, API_TIMEOUT_MS);
+    function done() { clearTimeout(timer); var i = inflight.indexOf(rec); if (i >= 0) inflight.splice(i, 1); }
+    return fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body), signal: ctl ? ctl.signal : undefined })
+      .catch(function () { throw httpErr(rec.timedOut ? 'Máy chủ trả lời chậm, sẽ tự thử lại.' : 'Không kết nối được máy chủ.', 0); })
       .then(function (res) { return res.json().catch(function () { throw httpErr('Máy chủ trả về dữ liệu lạ.', 500); }); })
       .then(function (data) {
+        done();
         if (!data.ok) {
           if (data.code === 401 && action !== 'login') { token = null; lsSet(LS.token, null); render(true); }
           throw httpErr(data.error || 'Có lỗi xảy ra.', data.code || 500);
         }
         return data;
-      });
+      }, function (e) { done(); throw e; });
+  }
+  /** Mở lại app sau khi để nền: hủy các yêu cầu đã chờ quá lâu để đồng bộ chạy lại ngay. */
+  function abortStale() {
+    inflight.slice().forEach(function (r) {
+      if (Date.now() - r.t > API_TIMEOUT_MS && r.ctl) { r.timedOut = true; r.ctl.abort(); }
+    });
   }
   function httpErr(msg, code) { var e = new Error(msg); e.code = code; return e; }
 
@@ -117,27 +133,36 @@
     });
   }
 
-  window.addEventListener('online', function () { flush(); });
+  window.addEventListener('online', function () { abortStale(); flush(); });
   window.addEventListener('offline', showSync);
   var hiddenAt = 0;
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) { hiddenAt = Date.now(); return; }
+    abortStale();
     flush();
     if (Date.now() - hiddenAt > 60000 && !outbox.length) load();
   });
 
+  /* Dòng trạng thái ở góc trên: chỉ nói điều thầy cần biết. Tải dữ liệu mới ở nền không còn hiện "Đang đồng bộ…". */
   function showSync() {
     var txt, cls = 'sync';
     if (!token) txt = '';
-    else if (!navigator.onLine) { txt = 'Ngoại tuyến' + (outbox.length ? ' · ' + outbox.length + ' chờ gửi' : ''); cls += ' warn'; }
-    else if (sending || loading) txt = 'Đang đồng bộ…';
-    else if (outbox.length) { txt = outbox.length + ' chờ gửi'; cls += ' warn'; }
-    else if (lastError) { txt = 'Lỗi đồng bộ'; cls += ' warn'; }
+    else if (!navigator.onLine) { txt = outbox.length ? 'Ngoại tuyến · ' + outbox.length + ' chờ gửi' : 'Ngoại tuyến'; cls += ' warn'; }
+    else if (sending) txt = 'Đang lưu…';
+    else if (outbox.length) { txt = outbox.length + ' chờ gửi · bấm để gửi'; cls += ' warn'; }
+    else if (lastError) { txt = 'Chưa tải được bản mới · bấm để thử'; cls += ' warn'; }
+    else if (loading) txt = '↻';
     else txt = '✓ Đã lưu';
     syncEl.textContent = txt;
     syncEl.className = cls;
     syncEl.title = lastError || '';
   }
+  syncEl.setAttribute('role', 'button');
+  syncEl.addEventListener('click', function () {
+    if (lastError) toast(lastError);
+    abortStale(); flush();
+    if (!outbox.length) load();
+  });
 
   /* ═════════ Tiện ích ═════════ */
 
@@ -206,11 +231,19 @@
   }
 
   var toastTimer;
-  function toast(msg) {
+  /** Thông báo ngắn; có onUndo thì kèm nút "Hoàn tác" và để lâu hơn. */
+  function toast(msg, onUndo) {
     var t = document.getElementById('toast');
-    t.textContent = msg; t.className = 'toast show';
+    t.innerHTML = '';
+    t.appendChild(document.createTextNode(msg));
+    if (onUndo) {
+      t.appendChild(h('button', { type: 'button', class: 'undo', onclick: function () {
+        clearTimeout(toastTimer); t.className = 'toast'; onUndo();
+      } }, 'Hoàn tác'));
+    }
+    t.className = 'toast show' + (onUndo ? ' has-undo' : '');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { t.className = 'toast'; }, 2600);
+    toastTimer = setTimeout(function () { t.className = 'toast'; }, onUndo ? 5000 : 2600);
   }
 
   function modal(title, body, buttons) {
@@ -296,7 +329,7 @@
 
       function show(withInterim) {
         if (!target) return;
-        var txt = last.fin + (withInterim && last.interim ? (last.fin ? ' ' : '') + last.interim : '');
+        var txt = fixSpoken(last.fin + (withInterim && last.interim ? (last.fin ? ' ' : '') + last.interim : ''));
         target.value = base + (txt ? sep + txt : '');
         target.dispatchEvent(new Event('input'));
       }
@@ -331,6 +364,13 @@
       maxTimer = setTimeout(stopMic, MIC_MAX_MS);
     });
     return btn;
+  }
+
+  /** Đọc chính tả hay ghi "2 chấm 30" thành chữ → đổi thành 2.30 (tương tự "phẩy" giữa hai số → dấu phẩy). */
+  function fixSpoken(s) {
+    return String(s == null ? '' : s)
+      .replace(/(\d)\s*chấm\s*(?=\d)/gi, '$1.')
+      .replace(/(\d)\s*phẩy\s*(?=\d)/gi, '$1,');
   }
 
   function field(label, ta) {
@@ -371,7 +411,14 @@
     var d = new Date();
     return h('div', null,
       h('h1', { class: 'page-title' }, ['Chủ nhật', 'Thứ hai', 'Thứ ba', 'Thứ tư', 'Thứ năm', 'Thứ sáu', 'Thứ bảy'][d.getDay()] + ', ' + pad(d.getDate()) + '/' + pad(d.getMonth() + 1)),
-      h('a', { class: 'btn primary big', href: '#/chonlop' }, '✏️ Ghi tiết dạy'),
+      // Bấm thẳng vào lớp để ghi tiết dạy (bớt một bước chọn lớp)
+      h('section', { class: 'quick-note' }, h('h2', null, '✏️ Ghi tiết dạy'),
+        ['HQV', 'DT'].map(function (b) {
+          var cs = classesOf(b);
+          return cs.length ? h('div', { class: 'chips big' }, cs.map(function (c) {
+            return h('a', { class: 'chip', href: '#/ghi/moi?lop=' + encodeURIComponent(c.id) + '&tu=home' }, c.name);
+          })) : null;
+        })),
       h('section', null,
         h('div', { class: 'sec-head' }, h('h2', null, 'Việc cần chú ý'), h('a', { href: '#/viec' }, 'Tất cả việc')),
         urgent.length ? h('div', { class: 'card list' }, urgent.map(taskRow)) : h('p', { class: 'muted' }, 'Không có việc nào quá hạn hay sắp tới hạn trong 3 ngày.'),
@@ -386,7 +433,7 @@
       ['HQV', 'DT'].map(function (b) {
         return h('section', null, h('h2', null, BRANCH_LABEL[b]),
           h('div', { class: 'chips big' }, classesOf(b).map(function (c) {
-            return h('a', { class: 'chip', href: '#/ghi/moi?lop=' + encodeURIComponent(c.id) }, c.name);
+            return h('a', { class: 'chip', href: '#/ghi/moi?lop=' + encodeURIComponent(c.id) + '&tu=home' }, c.name);
           })));
       }));
   }
@@ -426,7 +473,7 @@
         h('div', { class: 'card list' }, pend.map(function (p) {
           return h('label', { class: 'row check' },
             h('input', { type: 'checkbox', onchange: function () { toggleHomework(p.note, p.i); } }),
-            h('span', { class: 'grow' }, p.it.t), h('span', { class: 'muted small' }, fmtDate(p.note.date)));
+            h('span', { class: 'grow' }, fixSpoken(p.it.t)), h('span', { class: 'muted small' }, fmtDate(p.note.date)));
         }))) : null,
       tasks.length ? h('section', null, h('h2', null, 'Việc của lớp'), h('div', { class: 'card list' }, tasks.map(taskRow))) : null,
       h('section', null, h('h2', null, 'Nhật ký'),
@@ -447,14 +494,14 @@
       h('div', { class: 'note-head' },
         h('b', null, fmtDate(n.date)),
         showClass ? h('a', { class: 'tag', href: '#/lop/' + encodeURIComponent(n.classId) }, className(n.classId)) : null,
-        h('a', { class: 'edit', href: '#/ghi/' + encodeURIComponent(n.id) }, 'Sửa')),
-      n.taught ? h('p', null, h('span', { class: 'ico' }, '📘'), h('span', { class: 'pre' }, n.taught)) : null,
-      n.violations ? h('p', { class: 'viol' }, h('span', { class: 'ico' }, '⚠️'), h('span', { class: 'pre' }, n.violations)) : null,
+        h('a', { class: 'edit', href: '#/ghi/' + encodeURIComponent(n.id) + (showClass ? '?tu=home' : '') }, 'Sửa')),
+      n.taught ? h('p', null, h('span', { class: 'ico' }, '📘'), h('span', { class: 'pre' }, fixSpoken(n.taught))) : null,
+      n.violations ? h('p', { class: 'viol' }, h('span', { class: 'ico' }, '⚠️'), h('span', { class: 'pre' }, fixSpoken(n.violations))) : null,
       hw.length ? h('div', { class: 'hw' }, h('span', { class: 'ico' }, '📝'), h('div', null, hw.map(function (it, i) {
         return h('label', { class: 'check' + (it.d ? ' done' : '') },
-          h('input', { type: 'checkbox', checked: !!it.d, onchange: function () { toggleHomework(n, i); } }), ' ', it.t);
+          h('input', { type: 'checkbox', checked: !!it.d, onchange: function () { toggleHomework(n, i); } }), h('span', null, fixSpoken(it.t)));
       }))) : null,
-      n.other ? h('p', null, h('span', { class: 'ico' }, '💬'), h('span', { class: 'pre' }, n.other)) : null);
+      n.other ? h('p', null, h('span', { class: 'ico' }, '💬'), h('span', { class: 'pre' }, fixSpoken(n.other))) : null);
   }
 
   /* ═════════ Sửa ghi chú ═════════ */
@@ -503,7 +550,9 @@
 
     function collect() {
       if (newHw.value.trim()) addHw();
-      return { classId: cls.value, date: date.value || today(), taught: taught.value.trim(), violations: viol.value.trim(), homework: JSON.stringify(hw.filter(function (x) { return x.t && x.t.trim(); })), other: other.value.trim() };
+      return { classId: cls.value, date: date.value || today(), taught: fixSpoken(taught.value.trim()), violations: fixSpoken(viol.value.trim()),
+        homework: JSON.stringify(hw.filter(function (x) { return x.t && x.t.trim(); }).map(function (x) { return Object.assign({}, x, { t: fixSpoken(x.t) }); })),
+        other: fixSpoken(other.value.trim()) };
     }
     function saveDraft() { lsSet(draftKey, Object.assign(collect(), { _d: 1 })); }
     [date, cls, taught, viol, other].forEach(function (el) { el.addEventListener('input', saveDraft); el.addEventListener('change', saveDraft); });
@@ -515,14 +564,22 @@
       var row = Object.assign({}, note || { id: uid('n'), createdAt: nowIso() }, v, { updatedAt: nowIso() });
       lsSet(draftKey, null);
       editing = false;
-      location.hash = '#/lop/' + encodeURIComponent(row.classId);
+      location.hash = backTo(row.classId);
       commit([{ t: 'put', table: 'notes', row: row }], 'Đã lưu ghi chú');
+    }
+
+    // Lưu xong / Hủy thì quay về chỗ vừa bấm: trang Hôm nay hoặc trang lớp
+    function backTo(classId) {
+      if (query.tu === 'home') return '#/';
+      return classId ? '#/lop/' + encodeURIComponent(classId) : '#/';
     }
 
     editing = true;
     return h('div', { class: 'editor' },
-      h('div', { class: 'page-head' }, h('a', { class: 'back', href: src.classId ? '#/lop/' + encodeURIComponent(src.classId) : '#/' , onclick: function () { lsSet(draftKey, null); } }, '‹ Hủy'),
-        h('h1', null, isNew ? 'Ghi tiết dạy' : 'Sửa ghi chú')),
+      // Nút Lưu ở đầu trang, luôn bấm được kể cả khi bàn phím đang che nửa dưới màn hình
+      h('div', { class: 'page-head sticky' }, h('a', { class: 'back', href: backTo(src.classId), onclick: function () { lsSet(draftKey, null); } }, '‹ Hủy'),
+        h('h1', null, isNew ? 'Ghi tiết dạy' : 'Sửa ghi chú'),
+        h('button', { class: 'btn primary small save-top', onclick: save }, 'Lưu')),
       draft ? h('p', { class: 'muted small' }, 'Đã mở lại bản nháp chưa lưu.') : null,
       h('div', { class: 'card form' },
         h('div', { class: 'two' }, h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Lớp'), cls), h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Ngày'), date)),
@@ -554,10 +611,12 @@
     var t = today(), late = x.due && x.due < t && !x.done, soon = x.due && x.due >= t && x.due <= addDays(t, 3) && !x.done;
     return h('div', { class: 'row task' + (x.done ? ' done' : '') },
       h('input', { type: 'checkbox', checked: !!x.done, 'aria-label': 'Xong', onchange: function (e) {
-        commit([{ t: 'put', table: 'tasks', row: Object.assign({}, x, { done: e.target.checked ? '1' : '', doneAt: e.target.checked ? nowIso() : '' }) }], e.target.checked ? 'Đã xong ✓' : null);
+        var on = e.target.checked;
+        commit([{ t: 'put', table: 'tasks', row: Object.assign({}, x, { done: on ? '1' : '', doneAt: on ? nowIso() : '' }) }]);
+        if (on) toast('Đã xong ✓', function () { commit([{ t: 'put', table: 'tasks', row: Object.assign({}, x) }], 'Đã đưa việc trở lại'); });
       } }),
       h('div', { class: 'grow', onclick: function () { editTask(x); } },
-        h('div', { class: 'pre' }, x.text),
+        h('div', { class: 'pre' }, fixSpoken(x.text)),
         h('div', { class: 'small' },
           x.due ? h('span', { class: late ? 'late' : soon ? 'soon' : 'muted' }, (late ? 'Quá hạn · ' : '') + fmtDate(x.due)) : null,
           x.classId ? h('span', { class: 'tag' }, className(x.classId)) : null)));
@@ -575,7 +634,7 @@
     return {
       el: h('div', { class: 'form' }, h('div', { class: 'with-mic' }, text, micBtn(text)),
         h('div', { class: 'two' }, h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Hạn'), due), h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Thuộc'), cls)), quick),
-      get: function () { return { text: text.value.trim(), due: due.value, classId: cls.value }; },
+      get: function () { return { text: fixSpoken(text.value.trim()), due: due.value, classId: cls.value }; },
       reset: function () { text.value = ''; due.value = ''; text.style.height = ''; }
     };
   }
@@ -903,7 +962,17 @@
 
   /* ═════════ Điều hướng ═════════ */
 
-  var editing = false, lastRoute = '';
+  var editing = false, lastRoute = '', pendingRender = null;
+
+  function userBusy() {
+    var a = document.activeElement;
+    if (a && view.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return true;
+    if (document.querySelector('.modal-back')) return true;
+    var add = view.querySelector('details.add[open] textarea');
+    if (add && add.value.trim()) return true;
+    if (mic) return true;
+    return false;
+  }
 
   function parseRoute() {
     var hash = location.hash.replace(/^#\/?/, '');
@@ -921,7 +990,15 @@
     if (r.key !== lastRoute) { editing = false; }
     if (editing && !force && r.key === lastRoute) return;
     if (editing && force && r.key === lastRoute) return;   // đang soạn: không vẽ đè
+    // Dữ liệu mới tải về ngầm: không vẽ lại lúc thầy đang gõ, đang mở ô "Thêm việc" hay hộp thoại,
+    // để chữ đang nhập không bị xóa. Đợi thầy xong rồi mới cập nhật.
+    if (!force && r.key === lastRoute && userBusy()) {
+      clearTimeout(pendingRender);
+      pendingRender = setTimeout(function () { render(false); }, 3000);
+      return;
+    }
     var scroll = r.key === lastRoute ? window.scrollY : 0;
+    var lastRouteBefore = lastRoute;
     lastRoute = r.key;
     document.body.className = token ? '' : 'logged-out';
     var el;
@@ -938,8 +1015,10 @@
         default: el = viewHome();
       }
     }
+    var keepAddOpen = !force && r.key === lastRouteBefore && !!view.querySelector('details.add[open]');
     view.innerHTML = '';
     view.appendChild(el);
+    if (keepAddOpen) { var d = view.querySelector('details.add'); if (d) d.open = true; }
     window.scrollTo(0, scroll);
     var tab = { lop: 'lop', chonlop: 'home', ghi: 'lop', viec: 'viec', hocphi: 'hocphi' }[r.parts[0]] || (r.parts[0] === 'caidat' ? '' : 'home');
     var as = document.querySelectorAll('#tabs a');
