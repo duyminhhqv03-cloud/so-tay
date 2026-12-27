@@ -406,7 +406,7 @@
   function viewHome() {
     var t = today();
     var soon = addDays(t, 3);
-    var urgent = state.tasks.filter(function (x) { return !x.done && x.due && x.due <= soon; }).sort(taskSort);
+    var urgent = state.tasks.filter(function (x) { return !x.done && x.due && dueDay(x) <= soon; }).sort(taskSort);
     var recent = state.notes.slice().sort(noteSort).slice(0, 6);
     var d = new Date();
     return h('div', null,
@@ -607,8 +607,20 @@
     return (a.createdAt || '') < (b.createdAt || '') ? -1 : 1;
   }
 
+  /* Hạn của việc lưu chung một ô: "2026-12-28" (cả ngày) hoặc "2026-12-28T07:30" (có giờ).
+   * Không cần đổi máy chủ hay bảng tính. */
+  function dueDay(x) { return String(x.due || '').slice(0, 10); }
+  function dueTime(x) { return String(x.due || '').slice(11, 16); }
+  function nowHm() { var d = new Date(); return pad(d.getHours()) + ':' + pad(d.getMinutes()); }
+  function isLate(x) {
+    if (!x.due || x.done) return false;
+    var d = dueDay(x), t = today(), tm = dueTime(x);
+    return d < t || (d === t && !!tm && tm < nowHm());
+  }
+  function fmtDue(x) { return fmtDate(dueDay(x)) + (dueTime(x) ? ' · ' + dueTime(x) : ''); }
+
   function taskRow(x) {
-    var t = today(), late = x.due && x.due < t && !x.done, soon = x.due && x.due >= t && x.due <= addDays(t, 3) && !x.done;
+    var t = today(), late = isLate(x), soon = !late && x.due && dueDay(x) >= t && dueDay(x) <= addDays(t, 3) && !x.done;
     return h('div', { class: 'row task' + (x.done ? ' done' : '') },
       h('input', { type: 'checkbox', checked: !!x.done, 'aria-label': 'Xong', onchange: function (e) {
         var on = e.target.checked;
@@ -618,13 +630,14 @@
       h('div', { class: 'grow', onclick: function () { editTask(x); } },
         h('div', { class: 'pre' }, fixSpoken(x.text)),
         h('div', { class: 'small' },
-          x.due ? h('span', { class: late ? 'late' : soon ? 'soon' : 'muted' }, (late ? 'Quá hạn · ' : '') + fmtDate(x.due)) : null,
+          x.due ? h('span', { class: late ? 'late' : soon ? 'soon' : 'muted' }, (late ? 'Quá hạn · ' : '') + fmtDue(x)) : null,
           x.classId ? h('span', { class: 'tag' }, className(x.classId)) : null)));
   }
 
   function taskForm(x) {
     var text = autoGrow(h('textarea', { rows: 2, placeholder: 'VD: Nộp kế hoạch bài dạy cho tổ', value: x ? x.text : '' }));
-    var due = h('input', { type: 'date', value: x ? x.due : '' });
+    var due = h('input', { type: 'date', value: x ? dueDay(x) : '' });
+    var time = h('input', { type: 'time', value: x ? dueTime(x) : '', step: 300 });
     var cls = h('select', null, h('option', { value: '' }, 'Việc chung (nhà trường)'), state.classes.filter(function (c) { return !c.hidden; }).map(function (c) {
       return h('option', { value: c.id, selected: x && x.classId === c.id }, c.name);
     }));
@@ -633,9 +646,14 @@
     }));
     return {
       el: h('div', { class: 'form' }, h('div', { class: 'with-mic' }, text, micBtn(text)),
-        h('div', { class: 'two' }, h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Hạn'), due), h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Thuộc'), cls)), quick),
-      get: function () { return { text: fixSpoken(text.value.trim()), due: due.value, classId: cls.value }; },
-      reset: function () { text.value = ''; due.value = ''; text.style.height = ''; }
+        h('div', { class: 'two' }, h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Ngày'), due), h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Giờ (nếu có)'), time)), quick,
+        h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'Thuộc'), cls)),
+      get: function () {
+        // Có giờ mà chưa chọn ngày thì hiểu là hôm nay
+        var d = due.value || (time.value ? today() : '');
+        return { text: fixSpoken(text.value.trim()), due: d ? d + (time.value ? 'T' + time.value.slice(0, 5) : '') : '', classId: cls.value };
+      },
+      reset: function () { text.value = ''; due.value = ''; time.value = ''; text.style.height = ''; }
     };
   }
 
@@ -667,9 +685,9 @@
     var t = today(), soon = addDays(t, 3);
     var open = state.tasks.filter(function (x) { return !x.done; }).sort(taskSort);
     var groups = [
-      ['Quá hạn', open.filter(function (x) { return x.due && x.due < t; })],
-      ['Hôm nay & 3 ngày tới', open.filter(function (x) { return x.due && x.due >= t && x.due <= soon; })],
-      ['Sắp tới', open.filter(function (x) { return x.due && x.due > soon; })],
+      ['Quá hạn', open.filter(function (x) { return isLate(x); })],
+      ['Hôm nay & 3 ngày tới', open.filter(function (x) { return x.due && !isLate(x) && dueDay(x) <= soon; })],
+      ['Sắp tới', open.filter(function (x) { return x.due && dueDay(x) > soon; })],
       ['Không có hạn', open.filter(function (x) { return !x.due; })]
     ];
     var done = state.tasks.filter(function (x) { return x.done; }).sort(function (a, b) { return (a.doneAt || '') < (b.doneAt || '') ? 1 : -1; });

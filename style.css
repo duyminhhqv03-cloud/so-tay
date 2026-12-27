@@ -128,6 +128,9 @@ input[type=checkbox]:checked { background: var(--accent); border-color: var(--ac
 input[type=checkbox]:checked::after { border-color: #fff; }
 @media (prefers-color-scheme: dark) { input[type=checkbox]:checked::after { border-color: #06201d; } }
 .check input[type=checkbox], .task input[type=checkbox] { margin: 2px 0; }
+/* Ô ngày/giờ của iPhone tự rộng ra và đè lên ô bên cạnh → ép vừa khung */
+input[type=date], input[type=time] { -webkit-appearance: none; appearance: none; display: block; min-width: 0; max-width: 100%; text-align: left; }
+input[type=date]::-webkit-date-and-time-value, input[type=time]::-webkit-date-and-time-value { text-align: left; min-height: 1.4em; }
 input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 
 .form { display: flex; flex-direction: column; gap: 12px; }
