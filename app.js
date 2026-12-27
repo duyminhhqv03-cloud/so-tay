@@ -415,7 +415,7 @@
       h('section', { class: 'quick-note' }, h('h2', null, '✏️ Ghi tiết dạy'),
         ['HQV', 'DT'].map(function (b) {
           var cs = classesOf(b);
-          return cs.length ? h('div', { class: 'chips big' }, cs.map(function (c) {
+          return cs.length ? h('div', { class: 'chips' }, h('span', { class: 'grp' }, BRANCH_LABEL[b]), cs.map(function (c) {
             return h('a', { class: 'chip', href: '#/ghi/moi?lop=' + encodeURIComponent(c.id) + '&tu=home' }, c.name);
           })) : null;
         })),

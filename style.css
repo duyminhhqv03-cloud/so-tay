@@ -251,7 +251,9 @@ table.fees { border-collapse: separate; border-spacing: 0; width: 100%; font-siz
 .page-head.sticky { position: sticky; top: calc(53px + env(safe-area-inset-top)); z-index: 5; background: var(--bg); padding: 8px 0; margin-top: -4px; flex-wrap: nowrap; }
 .page-head .save-top { margin-left: auto; min-width: 76px; }
 .quick-note h2 { margin-top: 4px; }
-.quick-note .chips { margin-bottom: 10px; }
+.quick-note .chips { margin-bottom: 8px; gap: 6px; align-items: center; }
+.quick-note .chip { padding: 7px 12px; font-size: 15px; font-weight: 600; }
+.quick-note .grp { font-size: 12px; font-weight: 600; color: var(--muted); min-width: 58px; }
 
 details.guide { margin-top: 8px; border-top: 1px solid var(--line); padding-top: 8px; }
 details.guide > summary { cursor: pointer; font-weight: 600; color: var(--accent); }
