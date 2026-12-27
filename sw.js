@@ -1,6 +1,6 @@
-/* Mở Sổ tay nhanh: lấy ngay bản đã lưu trên máy, đồng thời tải bản mới ở nền cho lần mở sau.
+/* Mở Sổ tay nhanh: trang chính lấy bản mới nếu mạng nhanh, các file khác lấy ngay bản đã lưu và tải bản mới ở nền.
  * Mất mạng vẫn mở được. Các file có ?v= nên đổi phiên bản là tải file mới ngay. */
-var CACHE = 'so-tay-v4';
+var CACHE = 'so-tay-v5';
 var SHELL = ['./', 'index.html', 'manifest.webmanifest', 'icon.svg', 'apple-touch-icon.png'];
 
 self.addEventListener('install', function (e) {
@@ -19,6 +19,20 @@ self.addEventListener('fetch', function (e) {
   var req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
   var key = req.mode === 'navigate' ? './' : req;
+  if (req.mode === 'navigate') {
+    // Trang chính: có mạng thì lấy bản mới ngay (bản cập nhật hiện từ lần mở đầu tiên);
+    // mạng chậm quá 3 giây hoặc mất mạng thì mở bản đã lưu trên máy.
+    e.respondWith(caches.open(CACHE).then(function (c) {
+      var net = fetch(req).then(function (res) {
+        if (res && res.ok) c.put(key, res.clone());
+        return res;
+      });
+      var slow = new Promise(function (resolve) { setTimeout(resolve, 3000); }).then(function () { return c.match(key); });
+      return Promise.race([net.catch(function () { return c.match(key); }), slow.then(function (hit) { return hit || net; })])
+        .then(function (res) { return res || net; });
+    }));
+    return;
+  }
   e.respondWith(caches.open(CACHE).then(function (c) {
     return c.match(key).then(function (hit) {
       var net = fetch(req).then(function (res) {
