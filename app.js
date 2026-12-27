@@ -232,14 +232,14 @@
 
   var toastTimer;
   /** Thông báo ngắn; có onUndo thì kèm nút "Hoàn tác" và để lâu hơn. */
-  function toast(msg, onUndo) {
+  function toast(msg, onUndo, undoLabel) {
     var t = document.getElementById('toast');
     t.innerHTML = '';
     t.appendChild(document.createTextNode(msg));
     if (onUndo) {
       t.appendChild(h('button', { type: 'button', class: 'undo', onclick: function () {
         clearTimeout(toastTimer); t.className = 'toast'; onUndo();
-      } }, 'Hoàn tác'));
+      } }, undoLabel || 'Hoàn tác'));
     }
     t.className = 'toast show' + (onUndo ? ' has-undo' : '');
     clearTimeout(toastTimer);
@@ -657,6 +657,38 @@
     };
   }
 
+  /* ═════ Thêm vào app Lịch của iPhone: tạo tệp .ics, iPhone mở bảng "Thêm vào Lịch" và báo đúng giờ. ═════ */
+  function icsEsc(t) { return String(t || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n'); }
+  function icsStamp(d) { return d.getUTCFullYear() + pad(d.getUTCMonth() + 1) + pad(d.getUTCDate()) + 'T' + pad(d.getUTCHours()) + pad(d.getUTCMinutes()) + pad(d.getUTCSeconds()) + 'Z'; }
+  function taskIcs(x) {
+    var day = dueDay(x).replace(/-/g, ''), tm = dueTime(x);
+    var lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//So tay//VI', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'BEGIN:VEVENT',
+      'UID:' + x.id + '@so-tay', 'DTSTAMP:' + icsStamp(new Date()), 'SUMMARY:' + icsEsc(fixSpoken(x.text).split('\n')[0])];
+    if (x.classId && className(x.classId)) lines.push('DESCRIPTION:' + icsEsc('Lớp ' + className(x.classId) + ' · Sổ tay'));
+    if (tm) {
+      // Giờ theo máy (không kèm múi giờ) → đúng giờ Việt Nam trên iPhone của thầy
+      var start = parseYmd(dueDay(x)); start.setHours(+tm.slice(0, 2), +tm.slice(3, 5), 0, 0);
+      var end = new Date(start.getTime() + 30 * 60000);
+      var loc = function (d) { return d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + 'T' + pad(d.getHours()) + pad(d.getMinutes()) + '00'; };
+      lines.push('DTSTART:' + loc(start), 'DTEND:' + loc(end));
+      lines.push('BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + icsEsc(x.text), 'TRIGGER:PT0M', 'END:VALARM');
+    } else {
+      lines.push('DTSTART;VALUE=DATE:' + day, 'DTEND;VALUE=DATE:' + addDays(dueDay(x), 1).replace(/-/g, ''));
+      // Việc cả ngày: báo lúc 7 giờ sáng hôm đó
+      lines.push('BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + icsEsc(x.text), 'TRIGGER:PT7H', 'END:VALARM');
+    }
+    lines.push('END:VEVENT', 'END:VCALENDAR');
+    return lines.join('\r\n') + '\r\n';
+  }
+  function addToCalendar(x) {
+    if (!x.due) { toast('Chọn ngày cho việc trước đã.'); return; }
+    var blob = new Blob([taskIcs(x)], { type: 'text/calendar;charset=utf-8' });
+    var url = URL.createObjectURL(blob);
+    var a = h('a', { href: url, download: 'viec-' + dueDay(x) + '.ics' });
+    document.body.appendChild(a); a.click();
+    setTimeout(function () { URL.revokeObjectURL(url); if (a.parentNode) a.parentNode.removeChild(a); }, 60000);
+  }
+
   function quickTask() {
     var f = taskForm(null);
     return h('details', { class: 'card add' }, h('summary', null, '+ Thêm việc'), f.el,
@@ -664,12 +696,17 @@
         var v = f.get();
         if (!v.text) { toast('Nhập nội dung việc.'); return; }
         f.reset();
-        commit([{ t: 'put', table: 'tasks', row: Object.assign({ id: uid('t'), done: '', createdAt: nowIso(), doneAt: '' }, v) }], 'Đã thêm việc');
+        var row = Object.assign({ id: uid('t'), done: '', createdAt: nowIso(), doneAt: '' }, v);
+        commit([{ t: 'put', table: 'tasks', row: row }]);
+        if (row.due) toast('Đã thêm việc', function () { addToCalendar(row); }, '📅 Thêm vào Lịch');
+        else toast('Đã thêm việc');
       } }, 'Thêm việc'));
   }
 
   function editTask(x) {
     var f = taskForm(x);
+    // Thêm vào Lịch theo ngày giờ đang chọn trong hộp (kể cả khi vừa sửa mà chưa bấm Lưu)
+    f.el.appendChild(h('button', { type: 'button', class: 'btn', onclick: function () { addToCalendar(Object.assign({}, x, f.get())); } }, '📅 Thêm vào Lịch iPhone (báo đúng giờ)'));
     modal('Sửa việc', f.el, [
       { label: 'Xóa', cls: 'danger', onClick: function () { commit([{ t: 'del', table: 'tasks', id: x.id }], 'Đã xóa việc'); } },
       { label: 'Thôi' },
