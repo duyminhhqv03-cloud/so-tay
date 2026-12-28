@@ -157,6 +157,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .check.done, .task.done .pre { color: var(--muted); text-decoration: line-through; }
 .task .grow { cursor: pointer; }
 .task .small { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
+.x.cal { font-size: 20px; width: 44px; height: 44px; }
 .x { flex: none; width: 36px; height: 36px; border: 0; background: none; color: var(--muted); font-size: 16px; cursor: pointer; }
 
 .tag {

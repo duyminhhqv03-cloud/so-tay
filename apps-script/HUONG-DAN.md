@@ -16,6 +16,9 @@
 ## Khi Code.gs thay đổi
 Dán lại mã mới → **Triển khai → Quản lý các bản triển khai → ✏️ → Phiên bản: Phiên bản mới → Triển khai** (giữ nguyên URL).
 
+## Nút 📅 Thêm vào Lịch
+Máy chủ trả tệp lịch (`?ics=1&t=…&d=YYYY-MM-DD&tm=HH:MM`) để iPhone mở bảng Thêm vào Lịch. Cần bản Code.gs có hàm `ics_` (từ 28/12/2026) và đã triển khai Phiên bản mới.
+
 ## Quên mật khẩu
 Apps Script → chọn hàm **datLaiMatKhau** → Chạy → xem mật khẩu mới trong Nhật ký thực thi.
 

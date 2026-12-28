@@ -631,7 +631,8 @@
         h('div', { class: 'pre' }, fixSpoken(x.text)),
         h('div', { class: 'small' },
           x.due ? h('span', { class: late ? 'late' : soon ? 'soon' : 'muted' }, (late ? 'Quá hạn · ' : '') + fmtDue(x)) : null,
-          x.classId ? h('span', { class: 'tag' }, className(x.classId)) : null)));
+          x.classId ? h('span', { class: 'tag' }, className(x.classId)) : null)),
+      x.due && !x.done ? h('button', { type: 'button', class: 'x cal', 'aria-label': 'Thêm vào Lịch iPhone', title: 'Thêm vào Lịch iPhone', onclick: function () { addToCalendar(x); } }, '📅') : null);
   }
 
   function taskForm(x) {
@@ -657,36 +658,26 @@
     };
   }
 
-  /* ═════ Thêm vào app Lịch của iPhone: tạo tệp .ics, iPhone mở bảng "Thêm vào Lịch" và báo đúng giờ. ═════ */
-  function icsEsc(t) { return String(t || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n'); }
-  function icsStamp(d) { return d.getUTCFullYear() + pad(d.getUTCMonth() + 1) + pad(d.getUTCDate()) + 'T' + pad(d.getUTCHours()) + pad(d.getUTCMinutes()) + pad(d.getUTCSeconds()) + 'Z'; }
-  function taskIcs(x) {
-    var day = dueDay(x).replace(/-/g, ''), tm = dueTime(x);
-    var lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//So tay//VI', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'BEGIN:VEVENT',
-      'UID:' + x.id + '@so-tay', 'DTSTAMP:' + icsStamp(new Date()), 'SUMMARY:' + icsEsc(fixSpoken(x.text).split('\n')[0])];
-    if (x.classId && className(x.classId)) lines.push('DESCRIPTION:' + icsEsc('Lớp ' + className(x.classId) + ' · Sổ tay'));
-    if (tm) {
-      // Giờ theo máy (không kèm múi giờ) → đúng giờ Việt Nam trên iPhone của thầy
-      var start = parseYmd(dueDay(x)); start.setHours(+tm.slice(0, 2), +tm.slice(3, 5), 0, 0);
-      var end = new Date(start.getTime() + 30 * 60000);
-      var loc = function (d) { return d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + 'T' + pad(d.getHours()) + pad(d.getMinutes()) + '00'; };
-      lines.push('DTSTART:' + loc(start), 'DTEND:' + loc(end));
-      lines.push('BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + icsEsc(x.text), 'TRIGGER:PT0M', 'END:VALARM');
-    } else {
-      lines.push('DTSTART;VALUE=DATE:' + day, 'DTEND;VALUE=DATE:' + addDays(dueDay(x), 1).replace(/-/g, ''));
-      // Việc cả ngày: báo lúc 7 giờ sáng hôm đó
-      lines.push('BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + icsEsc(x.text), 'TRIGGER:PT7H', 'END:VALARM');
-    }
-    lines.push('END:VEVENT', 'END:VCALENDAR');
-    return lines.join('\r\n') + '\r\n';
+  /* ═════ Thêm vào app Lịch của iPhone ═════
+   * App ở màn hình chính không tải tệp tạo trên máy được, nên nhờ máy chủ Apps Script trả tệp lịch (.ics).
+   * iPhone mở tệp đó thì hiện bảng "Thêm vào Lịch", Lịch báo đúng giờ (việc cả ngày báo 7 giờ sáng). */
+  function calendarUrl(x) {
+    var q = { ics: '1', id: x.id || '', t: fixSpoken(x.text || '').split('\n')[0].slice(0, 200), d: dueDay(x), tm: dueTime(x), c: x.classId ? className(x.classId) : '' };
+    return API + '?' + Object.keys(q).filter(function (k) { return q[k]; }).map(function (k) { return k + '=' + encodeURIComponent(q[k]); }).join('&');
   }
   function addToCalendar(x) {
     if (!x.due) { toast('Chọn ngày cho việc trước đã.'); return; }
-    var blob = new Blob([taskIcs(x)], { type: 'text/calendar;charset=utf-8' });
-    var url = URL.createObjectURL(blob);
-    var a = h('a', { href: url, download: 'viec-' + dueDay(x) + '.ics' });
-    document.body.appendChild(a); a.click();
-    setTimeout(function () { URL.revokeObjectURL(url); if (a.parentNode) a.parentNode.removeChild(a); }, 60000);
+    if (!API || /^\/api/.test(API)) { toast('Chưa có máy chủ để tạo lịch.'); return; }
+    if (!navigator.onLine) { toast('Cần có mạng để thêm vào Lịch.'); return; }
+    var url = calendarUrl(x);
+    toast('Đang mở Lịch…');
+    // Thử trước: máy chủ chưa cập nhật thì báo thay vì mở một trang lạ
+    fetch(url).then(function (res) { return res.text(); }).then(function (txt) {
+      if (txt.indexOf('BEGIN:VCALENDAR') !== 0) { toast('Máy chủ chưa cập nhật để tạo lịch. Xem hướng dẫn trong Cài đặt → Lịch.'); return; }
+      location.href = url;
+    }, function () {
+      location.href = url;   // không kiểm tra được thì vẫn thử mở
+    });
   }
 
   function quickTask() {
@@ -963,6 +954,7 @@
           commit([{ t: 'put', table: 'classes', row: { id: uid('c'), branch: newBranch.value, name: v, order: String(maxO + 1), hidden: '' } }], 'Đã thêm lớp ' + v);
         } }, 'Thêm'))),
         h('p', { class: 'muted small' }, 'Lớp đã nghỉ thì tích “Ẩn” – ghi chú cũ vẫn giữ.')),
+      viewCalendarHelp(),
       viewBedtime(),
       h('section', null, h('h2', null, 'Tài khoản'),
         h('div', { class: 'actions' },
@@ -976,6 +968,17 @@
               recompute(); render(true);
             });
           } }, 'Đăng xuất'))));
+  }
+
+  function viewCalendarHelp() {
+    return h('section', null, h('h2', null, '📅 Lịch – báo đúng giờ'),
+      h('div', { class: 'card' },
+        h('p', { class: 'small muted' }, 'Sổ tay không tự báo được trên iPhone. Bấm 📅 cạnh một việc có ngày để đưa việc vào app Lịch, Lịch sẽ báo đúng giờ (việc cả ngày báo lúc 7 giờ sáng). Đổi giờ việc thì bấm 📅 lại và xóa lịch cũ.'),
+        h('details', { class: 'guide' }, h('summary', null, 'Bấm 📅 mà báo “Máy chủ chưa cập nhật”'),
+          h('ol', null,
+            h('li', null, 'Trên máy tính, mở bảng tính Sổ tay → Tiện ích mở rộng → Apps Script.'),
+            h('li', null, 'Xóa hết mã cũ, dán toàn bộ mã mới của tệp Code.gs (thư mục apps-script trong kho so-tay trên GitHub), bấm 💾 Lưu.'),
+            h('li', null, 'Triển khai → Quản lý các bản triển khai → ✏️ → Phiên bản: Phiên bản mới → Triển khai. Địa chỉ giữ nguyên, dữ liệu không đổi.')))));
   }
 
   /* Trang web không được phép bật Chế độ máy bay của iPhone → dùng Tự động hóa trong app Phím tắt (Shortcuts).

@@ -65,8 +65,36 @@ function datLaiMatKhau() {
 
 /* ───────────── Cổng web ───────────── */
 
-function doGet() {
+function doGet(e) {
+  var p = (e && e.parameter) || {};
+  // ?ics=1&t=…&d=2026-12-28&tm=07:30 → tệp lịch để iPhone mở bảng "Thêm vào Lịch" (báo đúng giờ).
+  // Chỉ dựng lịch từ chữ gửi lên, không đọc dữ liệu trong bảng tính nên không cần đăng nhập.
+  if (p.ics) return ContentService.createTextOutput(ics_(p)).setMimeType(ContentService.MimeType.ICAL);
   return ContentService.createTextOutput('Máy chủ Sổ tay đang hoạt động.');
+}
+
+function ics_(p) {
+  var d = String(p.d || ''), tm = String(p.tm || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) throw err_('Thiếu ngày.', 400);
+  if (tm && !/^\d{2}:\d{2}$/.test(tm)) tm = '';
+  var esc = function (t) { return String(t || '').slice(0, 300).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, ' '); };
+  var fmt = function (ms, f) { return Utilities.formatDate(new Date(ms), 'UTC', f); };
+  var y = +d.slice(0, 4), m = +d.slice(5, 7) - 1, dd = +d.slice(8, 10);
+  var title = esc(p.t || 'Việc');
+  var L = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//So tay//VI', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'BEGIN:VEVENT',
+    'UID:' + esc(p.id || Utilities.getUuid()) + '@so-tay', 'DTSTAMP:' + fmt(Date.now(), "yyyyMMdd'T'HHmmss'Z'"), 'SUMMARY:' + title];
+  if (p.c) L.push('DESCRIPTION:' + esc('Lớp ' + p.c + ' · Sổ tay'));
+  if (tm) {
+    // Giờ "trôi" (không kèm múi giờ) = giờ trên iPhone của thầy
+    var start = Date.UTC(y, m, dd, +tm.slice(0, 2), +tm.slice(3, 5));
+    L.push('DTSTART:' + fmt(start, "yyyyMMdd'T'HHmm'00'"), 'DTEND:' + fmt(start + 30 * 60000, "yyyyMMdd'T'HHmm'00'"));
+    L.push('BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + title, 'TRIGGER:PT0M', 'END:VALARM');
+  } else {
+    L.push('DTSTART;VALUE=DATE:' + fmt(Date.UTC(y, m, dd), 'yyyyMMdd'), 'DTEND;VALUE=DATE:' + fmt(Date.UTC(y, m, dd + 1), 'yyyyMMdd'));
+    L.push('BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + title, 'TRIGGER:PT7H', 'END:VALARM');   // việc cả ngày: báo 7 giờ sáng
+  }
+  L.push('END:VEVENT', 'END:VCALENDAR');
+  return L.join('\r\n') + '\r\n';
 }
 
 function doPost(e) {

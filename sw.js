@@ -1,6 +1,6 @@
 /* Mở Sổ tay nhanh: trang chính lấy bản mới nếu mạng nhanh, các file khác lấy ngay bản đã lưu và tải bản mới ở nền.
  * Mất mạng vẫn mở được. Các file có ?v= nên đổi phiên bản là tải file mới ngay. */
-var CACHE = 'so-tay-v7';
+var CACHE = 'so-tay-v8';
 var SHELL = ['./', 'index.html', 'manifest.webmanifest', 'icon.svg', 'apple-touch-icon.png'];
 
 self.addEventListener('install', function (e) {
